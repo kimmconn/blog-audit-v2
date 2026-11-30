@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import { createClient } from '@supabase/supabase-js';
 import { buffer } from 'micro';
+import { buildWelcomeEmail } from '../lib/welcome-email.js';
 
 export const config = { api: { bodyParser: false } };
 
@@ -19,40 +20,17 @@ async function sendWelcomeEmail(stripe, session, tier) {
       const sub = await stripe.subscriptions.retrieve(session.subscription);
       if (sub.status === 'trialing' && sub.trial_end) trialEnd = new Date(sub.trial_end * 1000);
     }
-    const price = tier === 'reports' ? '$35' : '$20';
-    const planName = tier === 'reports' ? 'Reports' : 'Dashboard';
-    const trialLine = trialEnd
-      ? `Your free trial runs until ${trialEnd.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}. After that, your card is charged automatically (${price}/month for ${planName}) unless you cancel first. To cancel, sign in, open Settings, then Manage subscription.`
-      : `Your ${planName} plan is ${price}/month. You can cancel any time: sign in, open Settings, then Manage subscription.`;
-    const text = [
-      "Hi! I'm Kimmie, the travel blogger who built Bloupi. Thanks for signing up, it means a lot.",
-      '',
-      "Here's the quickest way to get value:",
-      '1. Sign in at https://www.bloupiforbloggers.com/dashboard.html and scan your blog.',
-      '2. Connect Google Search Console so Bloupi can score your posts with your real data.',
-      '3. Start with the post at the top of your ranked list, and mark it Done once you have updated it.',
-      '',
-      tier === 'reports' ? "Your update reports are customizable, so tick whatever you want included." : '',
-      trialLine,
-      '',
-      'Reply to this email any time. It comes straight to me.',
-      '',
-      'Kimmie',
-    ].filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n');
-    const html = text
-      .split('\n\n')
-      .map(p => `<p style="margin:0 0 14px;line-height:1.6">${p.replace(/\n/g, '<br>')}</p>`)
-      .join('');
+    const { subject, html, text } = buildWelcomeEmail({ tier, trialEnd });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        from: process.env.EMAIL_FROM || 'Kimmie at Bloupi <hello@bloupiforbloggers.com>',
+        from: process.env.EMAIL_FROM || 'Bloupi for Bloggers <hello@bloupiforbloggers.com>',
         reply_to: process.env.EMAIL_REPLY_TO || 'hello@bloupiforbloggers.com',
         to: [to],
-        subject: 'Welcome to Bloupi, here is how to start',
+        subject,
         text,
-        html: `<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;max-width:560px">${html}</div>`,
+        html,
       }),
     });
     if (!r.ok) console.error('[welcome-email] Resend error', r.status, await r.text());
