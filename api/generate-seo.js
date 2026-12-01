@@ -19,8 +19,10 @@ export default async function handler(req, res) {
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
+        model: 'claude-sonnet-5-5',
         max_tokens: 3000,
+        thinking: { type: 'between_tools' },
+        output_config: { effort: 'medium' },
         messages: [{
           role: 'user',
           content: `You are helping a travel blogger update her post titled "${postTitle}" at ${postUrl}.
@@ -33,7 +35,9 @@ Generate the requested content (table, FAQ, schema, heading, etc.) ready to copy
       signal: AbortSignal.timeout(30000),
     });
     const data = await response.json();
-    const generated = data.content?.[0]?.text || 'Could not generate content.';
+    if (!response.ok) return res.status(200).json({ generated: 'Could not generate content (' + (data.error?.message || response.status) + ').' });
+    const textBlock = (data.content || []).filter(b => b.type === 'text').pop();
+    const generated = textBlock?.text || 'Could not generate content.';
     return res.status(200).json({ generated });
   } catch(e) {
     return res.status(500).json({ error: e.message });
