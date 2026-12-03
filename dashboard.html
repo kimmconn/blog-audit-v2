@@ -1010,7 +1010,14 @@ async function generateReport(postIdx,forceRefresh=false){
   document.getElementById('modalBody').innerHTML=`<div class="report-loading">⏳ ${forceRefresh?'Regenerating':'Analyzing'} with Claude AI...<br><span style="font-size:11px;margin-top:8px;display:block">This takes 1-3 minutes for a full report</span></div>`;
   document.getElementById('reportModal').style.display='flex';
   try{
-    const gscKeywords = (post.gscKeywords||[]).slice(0,10).map(k=>{
+    // Keep the report's keyword list useful: drop queries typed with quote marks (search operators,
+    // usually people looking for something else), then prefer queries that share a word with the
+    // post's own title. If that would leave nothing, fall back to the unfiltered list.
+    const _allKw=(post.gscKeywords||[]).filter(k=>{const q=typeof k==='string'?k:(k.query||k.keyword||'');return q&&!/["\u201C\u201D]/.test(q);});
+    const _anchors=titleAnchorWords(post.title,buildCommonTitleWords(posts));
+    const _relKw=_allKw.filter(k=>{const q=(typeof k==='string'?k:(k.query||k.keyword||'')).toLowerCase();return _anchors.some(w=>q.includes(w));});
+    const _useKw=_relKw.length>=3?_relKw:_allKw;
+    const gscKeywords = _useKw.slice(0,10).map(k=>{
       const keyword = typeof k==='string'?k:(k.query||k.keyword||String(k));
       return {
         keyword,
