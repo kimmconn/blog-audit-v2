@@ -192,7 +192,8 @@ src="https://www.facebook.com/tr?id=4582628865350058&ev=PageView&noscript=1"
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
 </style>
- <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+ <style>html,body{overscroll-behavior-x:none}</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 </head>
 <body>
@@ -728,6 +729,9 @@ const REPORT_URL='/api/report';
 const KEYWORDS_URL='/api/keywords';
 const BATCH_SCAN_URL='/api/batch-scan';
 let posts=[],page=1,gscToken=null,gscData={};
+// Guard against accidental two-finger back-swipes / tab closes wiping scan results and reports.
+window.addEventListener('beforeunload',e=>{if(posts.length>0&&!window._isDemo){e.preventDefault();e.returnValue='';}});
+try{history.pushState({bloupi:1},'');window.addEventListener('popstate',()=>{if(posts.length>0&&!window._isDemo){history.pushState({bloupi:1},'');}});}catch(e){}
 let crawlRunning=false;
 const PER_PAGE=25;
 let weights={age:6,trafficHealth:25,fallenOffMap:16,positionOpportunity:20,brokenLinks:8,venueIssues:16,ctrGap:9,clarityGap:8};
