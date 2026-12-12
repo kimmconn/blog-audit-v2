@@ -1065,7 +1065,7 @@ function renderReportModal(data,postIdx){
   if(r.summary)html+=`<div class="report-section"><div class="report-section-title">📋 Summary</div><div class="report-summary">${r.summary}</div></div>`;
   if(r.thinContent?.isThin)html+=`<div style="margin-bottom:1rem;padding:12px 14px;background:var(--amber-bg);border:1px solid #f5dfa8;border-radius:var(--radius-lg);font-size:12px;color:var(--amber-text)"><strong>🪶 This post reads thin overall:</strong> ${r.thinContent.reason||'consider fleshing out with more original, specific detail.'}</div>`;
   if(data.venueChecks&&data.venueChecks.length>0){
-    const flagged=data.venueChecks.filter(v=>v.flag),ok=data.venueChecks.filter(v=>!v.flag);
+    const flagged=data.venueChecks.filter(v=>v.flag&&!v.inlineOnly),ok=data.venueChecks.filter(v=>!v.flag),dbl=data.venueChecks.filter(v=>v.inlineOnly);
     const meta=data.venueCheckMeta;
     html+=`<div class="report-section"><div class="report-section-title">📍 Venue verification (${data.venueChecks.length} checked)</div>`;
     if(meta&&meta.totalNamed>meta.checked){
@@ -1080,6 +1080,7 @@ function renderReportModal(data,postIdx){
       const color=isRename?'amber':'red';
       html+=`<div class="report-item" style="border-color:var(--${color})"><div class="report-item-type" style="background:var(--${color}-bg);color:var(--${color}-text)" ${glossaryTip(isRename?'possible_rename':'closed_venue')}>${label}</div><div style="font-weight:500">${v.venue}</div>${isRename?`<div style="font-size:11px;color:var(--text2)">Google now shows this address as "${v.displayName}" — verify before removing.</div>`:''}${v.address?`<div style="font-size:11px;color:var(--text2)">${v.address}</div>`:''}</div>`;
     });
+    dbl.forEach(v=>{html+=`<div style="font-size:11px;color:#1a56db;padding:3px 0">🔵 ${v.venue} — worth a double check (Google shows "${v.displayName}"). Details are in the post section below.</div>`;});
     ok.forEach(v=>{html+=`<div style="font-size:11px;color:var(--green-text);padding:3px 0">✓ ${v.venue} — appears open</div>`;});
     html+=`</div></div>`;
   }
@@ -1653,7 +1654,7 @@ function normVenueKey(s){return (s||'').normalize('NFD').replace(DIACRITIC_MARKS
 function openBriefBuilder(data,postIdx){
   const r=data.report;
   let items=[],itemId=0;
-  (data.venueChecks||[]).filter(v=>v.flag).forEach(v=>{
+  (data.venueChecks||[]).filter(v=>v.flag&&!v.inlineOnly).forEach(v=>{
     const isRename=v.status==='possible_rename';
     items.push({id:itemId++,checked:true,section:'📍 Venue verification',
       type:isRename?'🔀 possible rename':(v.status==='permanently_closed'?'❌ permanently closed':'⚠️ temporarily closed'),
@@ -1717,8 +1718,14 @@ function openBriefBuilder(data,postIdx){
       if(prev){
         item.checked=prev.checked;
         if(prev.note)item.note=prev.note;
+        if(prev.userEdited)item.userEdited=true;
       }
     });
+  }
+  else{
+    // Fresh open: bring back checkmarks and notes saved in this browser for this post.
+    try{const sv=JSON.parse(localStorage.getItem('bloupi_brief_'+(data.postUrl||postIdx))||'null');
+      if(sv){items.forEach(it=>{const x=sv.items&&sv.items[it.text];if(x){it.checked=!!x.c;if(x.n)it.note=x.n;if(x.u)it.userEdited=true;}});if(sv.general&&!window._briefEditorNote)window._briefEditorNote=sv.general;}}catch(e){}
   }
   items.forEach(item=>{if(window._briefGenerated&&window._briefGenerated[item.id])item.suggested=window._briefGenerated[item.id];});
   window._briefItems=items;window._briefData=data;window._briefPostIdx=postIdx;
@@ -1733,7 +1740,7 @@ function openBriefBuilder(data,postIdx){
   </div>`;
 if(r.thinContent?.isThin)html+=`<div style="margin-bottom:12px;padding:10px 12px;background:var(--amber-bg);border-radius:var(--radius);font-size:11px;color:var(--amber-text)"><strong>🪶 This post reads thin overall:</strong> ${r.thinContent.reason||'consider fleshing out with more original, specific detail.'}</div>`;
 html+=`<div style="font-size:10.5px;color:var(--text3);margin-bottom:10px;font-style:italic">💡 AI drafts a starting point for each fix - check, edit and add your own experience before publishing.</div>`;
-  html+=`<div style="margin-bottom:14px"><label style="font-size:11px;font-weight:600;color:var(--text2);display:block;margin-bottom:4px">📝 Notes for this whole brief (optional)</label><textarea id="briefGeneralNote" placeholder="e.g. Verify all festival dates before publishing" oninput="window._briefEditorNote=this.value" style="width:100%;font-size:12px;padding:8px 10px;border:0.5px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);resize:vertical;min-height:44px;font-family:inherit">${window._briefEditorNote||''}</textarea></div>`;
+  html+=`<div style="margin-bottom:14px"><label style="font-size:11px;font-weight:600;color:var(--text2);display:block;margin-bottom:4px">📝 Notes for this whole brief (optional)</label><textarea id="briefGeneralNote" placeholder="e.g. Verify all festival dates before publishing" oninput="window._briefEditorNote=this.value;briefSave()" style="width:100%;font-size:12px;padding:8px 10px;border:0.5px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);resize:vertical;min-height:44px;font-family:inherit">${window._briefEditorNote||''}</textarea></div>`;
   if(topKws.length>0){
     html+=`<div style="margin-bottom:12px;padding:10px 12px;background:var(--purple-bg);border-radius:var(--radius);font-size:11px;color:var(--purple-text)">
       <strong>🔑 Top keywords to weave in naturally while updating:</strong>
@@ -1784,8 +1791,8 @@ html+=`<div style="font-size:10.5px;color:var(--text3);margin-bottom:10px;font-s
         <div style="font-size:12px;color:var(--text);margin-bottom:3px">${item.text}</div>
         ${item.action?`<div style="font-size:11px;color:${isPersonal?'#be185d':'var(--text2)'};margin-bottom:4px;${isPersonal?'font-style:italic':''}">${item.action}</div>`:''}
        ${item.suggested?`<div style="font-size:11px;color:var(--green-text);background:var(--green-bg);padding:6px 8px;border-radius:var(--radius);margin-bottom:4px"><strong>Suggested:</strong> ${item.suggested}<div style="font-size:10px;color:var(--text3);margin-top:4px;font-style:italic">✏️ AI-generated starting point — edit and add your own experience before publishing</div></div>`:(item.canGenerate?`<button class="btn btn-sm" style="margin-bottom:4px" onclick="generateBriefItem(${item.id})">✨ Generate</button>`:'')}
-        ${item.note?`<div style="font-size:11px;color:var(--blue-text);background:var(--blue-bg);padding:6px 8px;border-radius:var(--radius);margin-bottom:4px"><strong>📝 Note:</strong> ${item.note}</div>`:''}
-        <textarea placeholder="Add your own note..." onchange="briefNote(${item.id},this.value)" style="width:100%;font-size:11px;padding:4px 8px;border:0.5px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);resize:vertical;min-height:28px;margin-top:4px;font-family:inherit" rows="1"></textarea>
+        ${item.note&&!item.userEdited?`<div style="font-size:11px;color:var(--blue-text);background:var(--blue-bg);padding:6px 8px;border-radius:var(--radius);margin-bottom:4px"><strong>📝 Note:</strong> ${item.note}</div>`:''}
+        <textarea placeholder="Add your own note..." oninput="briefNoteLive(${item.id},this.value)" onchange="briefNote(${item.id},this.value)" style="width:100%;font-size:11px;padding:4px 8px;border:0.5px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);resize:vertical;min-height:28px;margin-top:4px;font-family:inherit" rows="1">${item.userEdited?String(item.note||'').replace(/&/g,'&amp;').replace(/</g,'&lt;'):''}</textarea>
       </div>
     </div>`;
   });
@@ -1794,11 +1801,13 @@ html+=`<div style="font-size:10.5px;color:var(--text3);margin-bottom:10px;font-s
   document.getElementById('modalBody').innerHTML=html;
   (window._briefCustomTasks||[]).forEach(t=>renderCustomTaskEl(t));
 }
-function briefToggle(id,checked){const item=window._briefItems.find(i=>i.id===id);if(item){item.checked=checked;const el=document.getElementById('brief-item-'+id);if(el)el.style.background=checked?'var(--bg)':'var(--bg2)';}}
+function briefSave(){try{const d=window._briefData;if(!d||!window._briefItems)return;const m={};window._briefItems.forEach(i=>{m[i.text]={c:i.checked,n:i.note||'',u:!!i.userEdited};});localStorage.setItem('bloupi_brief_'+(d.postUrl||window._briefPostIdx),JSON.stringify({items:m,general:window._briefEditorNote||''}));}catch(e){}}
+function briefNoteLive(id,note){const item=window._briefItems.find(i=>i.id===id);if(item){item.note=note;item.userEdited=true;briefSave();}}
+function briefToggle(id,checked){const item=window._briefItems.find(i=>i.id===id);if(item){item.checked=checked;briefSave();const el=document.getElementById('brief-item-'+id);if(el)el.style.background=checked?'var(--bg)':'var(--bg2)';}}
 function briefNote(id,note){
   const item=window._briefItems.find(i=>i.id===id);
   if(!item)return;
-  item.note=note;
+  item.note=note;briefSave();
   if(item.venueKey){
     let changed=false;
     window._briefItems.forEach(other=>{
@@ -1826,7 +1835,7 @@ async function generateBriefItem(id){
     alert('Generation failed: '+e.message);
   }
 }
-function briefCheckAll(checked){window._briefItems.forEach(item=>{item.checked=checked;const el=document.getElementById('brief-item-'+item.id);if(el){el.querySelector('input[type=checkbox]').checked=checked;el.style.background=checked?'var(--bg)':'var(--bg2)';}});}
+function briefCheckAll(checked){window._briefItems.forEach(item=>{item.checked=checked;const el=document.getElementById('brief-item-'+item.id);if(el){el.querySelector('input[type=checkbox]').checked=checked;el.style.background=checked?'var(--bg)':'var(--bg2)';}});briefSave();}
 let customTaskCount=0;
 function renderCustomTaskEl(task){
   const div=document.createElement('div');div.id=task.id;div.style.cssText='display:flex;gap:8px;margin-bottom:6px;align-items:flex-start';

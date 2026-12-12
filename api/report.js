@@ -90,8 +90,29 @@ function stripClosedVenueMentions(report, closedVenueNames) {
 // silently pass as "open" - Places will often fuzzy-match the old name to whatever now
 // occupies that address, returning an "operational" status for a place that isn't the one
 // the post is naming. Token overlap is crude but cheap and reuses the same API response.
+// Google Maps returns names in the user's language, so "Museo de la Vid y el Vino" comes back as
+// "Museum of the Vine and Wine". That's a translation, not a rename. Map common Spanish/Portuguese/
+// French/Italian venue words to English before comparing, and ignore filler words.
+const VENUE_TRANSLATIONS = {
+  museo:'museum', museu:'museum', musee:'museum', catedral:'cathedral', cattedrale:'cathedral', cathedrale:'cathedral',
+  iglesia:'church', igreja:'church', eglise:'church', chiesa:'church', nuestra:'our', senora:'lady', virgen:'virgin',
+  vid:'vine', vino:'wine', vinos:'wine', vin:'wine', vinho:'wine', bodega:'winery', bodegas:'winery', vina:'winery', vinedo:'vineyard',
+  helado:'ice', helados:'ice', heladeria:'ice', gelateria:'ice', glace:'ice', cream:'ice', creme:'ice',
+  quebrada:'ravine', cascada:'waterfall', cascata:'waterfall', cachoeira:'waterfall', cascade:'waterfall', catarata:'waterfall',
+  plaza:'square', praca:'square', place:'square', piazza:'square', parque:'park', parc:'park', playa:'beach', praia:'beach',
+  mercado:'market', marche:'market', mercato:'market', hostal:'hostel', hospedaje:'hostel', albergue:'hostel',
+  hotel:'hotel', casa:'house', restaurante:'restaurant', ristorante:'restaurant', cerveceria:'brewery', cafeteria:'cafe',
+  castillo:'castle', castelo:'castle', chateau:'castle', castello:'castle', puente:'bridge', ponte:'bridge', pont:'bridge',
+  mirador:'viewpoint', cerro:'hill', monte:'mountain', lago:'lake', lac:'lake', rio:'river', isla:'island', ilha:'island',
+  garganta:'throat', diablo:'devil', anfiteatro:'amphitheater', amphitheatre:'amphitheater', amphitheater:'amphitheater',
+};
+const VENUE_FILLER = new Set(['de','del','la','el','las','los','le','les','the','of','and','y','e','et','da','do','di','a','en','in','at','by','cafayate']);
+function translateVenueTokens(n) {
+  return n.split(' ').filter(t => t && !VENUE_FILLER.has(t)).map(t => VENUE_TRANSLATIONS[t] || t).join(' ');
+}
 function venueNameSimilarity(a, b) {
-  const na = normalizeVenueName(a), nb = normalizeVenueName(b);
+  const rawA = normalizeVenueName(a), rawB = normalizeVenueName(b);
+  const na = translateVenueTokens(rawA), nb = translateVenueTokens(rawB);
   if (!na || !nb) return 0;
   if (na === nb) return 1;
   if (na.includes(nb) || nb.includes(na)) return 0.85;
@@ -130,6 +151,10 @@ async function checkVenueStatus(venueName, location) {
       status: isClosed ? (status === 'CLOSED_PERMANENTLY' ? 'permanently_closed' : 'temporarily_closed') : (possibleRename ? 'possible_rename' : 'open'),
       flag: isClosed || possibleRename,
       lowConfidence: possibleRename || undefined,
+      // Renames are unconfirmed and often false positives (translated names, a different business at
+      // the same address). They're shown only inside the post section where the venue appears, never
+      // in the top-of-report venue list.
+      inlineOnly: possibleRename || undefined,
     };
   } catch(e) {
     return { venue: venueName, status: 'unknown', flag: false };
@@ -358,6 +383,13 @@ SEO TITLE & META DESCRIPTION:
 - HARD LENGTH LIMITS for any replacement you write: title tag 60 characters or fewer, meta description 155 characters or fewer, spaces and punctuation included. Count the characters before you answer, and if a draft is over, cut it down. State the final character count in parentheses after each replacement.
 - If both the title and description are already solid (present, reasonable length, specific to the post), do not flag either one - don't manufacture a suggestion just to have one.
 - Follow the same style rules as everything else here: no em dashes, no "as of [year]," matches the blog's voice.
+SLUG (URL) FLAG:
+- Add a seoQuickWins item with type "slug" and canGenerate:false ONLY when the URL slug is about a clearly different topic, place or main keyword than the post now covers. Do NOT flag small differences such as a different number of items (10 vs 15), a year, or filler words.
+- If you do flag it, say plainly that the URL is already ranking, that changing it needs a 301 redirect and risks losing rankings, and that the default recommendation is to leave it alone and fix the title and content instead. You may mention what a better slug would be for information only. Never tell the blogger to change the slug as a quick win.
+
+TITLE VS SEARCH DEMAND:
+- When TOP GSC KEYWORDS are provided and the post's main high-impression queries use clearly different wording than the title (for example most impressions come for "tours" but the title only says "day trips"), add a seoQuickWins item with type "title" suggesting a title of 60 characters or fewer that uses the higher-impression wording. State which query and impression numbers you based it on. If the title already matches the top queries, do not flag it.
+
 FAQ SCHEMA:
 - Always include one seoQuickWins idea suggesting FAQ schema markup, with type "schema" and canGenerate:true, unless the post already reads as one long FAQ itself. Base it on 3-5 real, specific questions a reader planning this trip/activity would actually search or wonder about this post's specific topic and destination — not generic filler like "What is the best time to visit?" unless that's genuinely one of the sharper questions for this post.
 - IMPORTANT: never name a specific venue in this idea's description that is also being flagged elsewhere in this same report as permanently or temporarily closed — the venue-closure check runs separately and its results aren't available to you yet, so if a venue you're about to mention has any real chance of being outdated, phrase the idea around the destination/activity generally rather than committing to a specific named venue.
@@ -388,6 +420,9 @@ GENERIC / IMPERSONAL VOICE:
 - Flag sections that read like generic travel-guide copy: no "I/my/we," no specific sensory or anecdotal detail, no opinion — just facts anyone could pull off the venue's own website, interchangeable with a thousand other posts on the same place.
 - This is a judgment call about density in context, not a banned-word list. A single "hidden gem" or "must-visit" inside an otherwise specific, firsthand paragraph is fine — do not flag individual stock phrases on their own. Only flag when a whole section leans on this kind of generic language AND has zero firsthand markers.
 - Add as a fix with type "generic_voice". suggestedText should keep the factual content but reframe it with an actual firsthand-sounding detail, reaction, or small anecdote — the goal is sounding like the blogger was really there, not just avoiding certain words.
+- NEVER invent a firsthand detail the blogger didn't write (what they saw, did, tasted). Instead ask them a question in "action" about what they remember. suggestedText must only restate or tighten what the post already says.
+- Any suggestedText you write must sound like a real person talking, not AI. Do NOT use stock AI travel phrases such as "heartbeat of", "ducking into", "nestled", "tapestry of (culture/history/flavors)", "rich tapestry", "vibrant", "bustling", "a feast for the senses", "a symphony of", "kaleidoscope", "melting pot", "step back in time", "off the beaten path" (unless the blogger already uses it), "hidden gem" (unless already in the post), "a testament to", "delve", "embark on", "immerse yourself", "unforgettable", "whether you're a ... or a ...", "look no further", "a must-see/must-visit" stacked repeatedly, or "it's not just X, it's Y" constructions. Plain adjectives like "beautiful" or "peaceful" are fine. No em dashes. Match the blogger's casual voice from the post.
+- VENUE NAMES: Google Maps shows names in the reader's language. If a venue name in the post is just the Spanish/other-language version of an English name (or vice versa), that is NOT a rename and must not be flagged.
 - Cap at 3-5 per report, only the clearest instances. Precision over recall.
 PERSONAL EXPERIENCE OPPORTUNITIES:
 - Separate from GENERIC / IMPERSONAL VOICE above (which flags writing that's already bad), proactively look for good SPOTS where inviting the blogger to add a personal, firsthand detail would make an already-fine section noticeably better - even when nothing is wrong with the current text.
@@ -487,7 +522,7 @@ Return ONLY this JSON:
   "seoQuickWins": [
     {
       "idea": "specific actionable SEO change",
-      "type": "title|heading|schema|table|meta|image",
+      "type": "title|heading|schema|table|meta|image|slug",
       "canGenerate": true or false
     }
   ]
@@ -533,6 +568,32 @@ Return ONLY this JSON:
       ? await Promise.allSettled(rankedVenueNames.map(v => getVenueStatusCached(v, location, kv)))
           .then(checks => checks.filter(r => r.status === 'fulfilled').map(r => r.value))
       : [];
+    // Google returns names in the reader's language, so any language can produce a "rename" that is
+    // really just a translation. One cheap Haiku call settles those; on any failure we keep the flag.
+    const renameCandidates = venueResults.filter(v => v.status === 'possible_rename');
+    if (renameCandidates.length) {
+      try {
+        const tr = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({
+            model: 'claude-haiku-5-5',
+            max_tokens: 600,
+            messages: [{ role: 'user', content:
+              'For each pair, decide if both names refer to the SAME venue/place, differing only by language (translation, transliteration, accents, added descriptors like "Wine Ice Cream", or generic words). Reply with ONLY a JSON array of booleans, same order, true = same place.\n' +
+              renameCandidates.map((v, i) => `${i + 1}. "${v.venue}" vs "${v.displayName}"`).join('\n') }],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (tr.ok) {
+          const txt = (await tr.json()).content?.find(c => c.type === 'text')?.text || '';
+          const arr = JSON.parse(txt.slice(txt.indexOf('['), txt.lastIndexOf(']') + 1));
+          renameCandidates.forEach((v, i) => {
+            if (arr[i] === true) { v.status = 'open'; v.flag = false; v.lowConfidence = undefined; v.inlineOnly = undefined; }
+          });
+        }
+      } catch (e) { /* keep flags */ }
+    }
     const closedVenueNames = venueResults
       .filter(v => v.status === 'permanently_closed' || v.status === 'temporarily_closed')
       .map(v => v.venue);
