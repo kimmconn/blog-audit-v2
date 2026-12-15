@@ -131,7 +131,7 @@ async function checkVenueStatus(venueName, location) {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'places.displayName,places.businessStatus,places.formattedAddress',
+        'X-Goog-FieldMask': 'places.id,places.displayName,places.businessStatus,places.formattedAddress,places.location',
       },
       body: JSON.stringify({ textQuery: `${venueName} ${location}`, maxResultCount: 1 }),
       signal: AbortSignal.timeout(8000),
@@ -148,6 +148,11 @@ async function checkVenueStatus(venueName, location) {
       venue: venueName,
       displayName,
       address: place.formattedAddress || '',
+      // Provenance: these come straight from the Places API, not from the AI.
+      placeId: place.id || '',
+      businessStatus: status || '',
+      lat: place.location?.latitude, lng: place.location?.longitude,
+      fetchedAt: new Date().toISOString(),
       status: isClosed ? (status === 'CLOSED_PERMANENTLY' ? 'permanently_closed' : 'temporarily_closed') : (possibleRename ? 'possible_rename' : 'open'),
       flag: isClosed || possibleRename,
       lowConfidence: possibleRename || undefined,
@@ -230,14 +235,19 @@ function extractSeoMeta(html) {
 function extractImagesWithoutAlt(html) {
   const imgMatches = html.match(/<img[^>]+>/gi) || [];
   const missing = [];
+  // One photo often appears as a JPG plus a WebP (or a lazy-load placeholder plus the real file, or
+  // several -WxH sizes). Dedupe on the canonical name so each photo is reported once.
+  const seen = new Set();
   imgMatches.forEach(img => {
     const altMatch = img.match(/alt="([^"]*)"/i);
-    const srcMatch = img.match(/src="([^"]+)"/i);
-    if (!altMatch || altMatch[1].trim() === '') {
-      const src = srcMatch ? srcMatch[1] : 'unknown';
-      const filename = src.split('/').pop().split('?')[0];
-      missing.push(filename);
-    }
+    if (altMatch && altMatch[1].trim() !== '') return;
+    let src = (img.match(/data-(?:lazy-)?src="([^"]+)"/i) || img.match(/src="([^"]+)"/i) || [])[1] || '';
+    if (!src || src.startsWith('data:')) return; // lazy-load placeholder, not a real image
+    const filename = src.split('/').pop().split('?')[0];
+    const key = filename.toLowerCase().replace(/\.(jpe?g|png|webp|avif|gif)$/i, '').replace(/-\d+x\d+$/, '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    missing.push(filename);
   });
   return missing.slice(0, 10);
 }
@@ -345,7 +355,21 @@ WRITING VOICE (match the blog's existing tone from the post content provided):
 - Occasional light humor and personality where it fits naturally
 - Does NOT need a table of contents unless the post structure suggests otherwise
 CRITICAL RULES:
+EVIDENCE AND CATEGORIES:
+- Give every fix a "category": "verified_correction" (you confirmed it with a source you actually searched), "needs_verification" (suspected, unconfirmed), "optional_opportunity" (an improvement, nothing is wrong), or "author_preference" (style or voice choice, only mention if it is clearly useful). Never present a needs_verification item as a fact.
+- A flag must come with the affected sentence (currentText) and what the evidence was. If you have no corrective action to recommend, do not output the fix at all. Never output a fix whose action says to skip, ignore, leave as is, or that there is no problem.
+- Do not imply the issues you list caused any traffic drop. Traffic data only justifies prioritising an audit.
+- Do not add "Local Guide" or similar labels to a title. Do not remove the author's informal or personal descriptions just because they are casual.
+- Before suggesting any content gap, check the post text for headings and paragraphs that already cover it. If the post already has a 3-day itinerary, FAQ, packing list, etc, do not suggest adding one. Suggest updating the existing section instead. Repeated mentions are not separate gaps.
+ENTITIES, LINKS AND PRODUCTS:
+- A place has aliases in different languages (Valle del Arcoiris = Rainbow Valley, Lagunas Altiplanicas = Altiplanic Lagoons). Translations are never renames. Only call something renamed with direct evidence.
+- A tour or product title is not a place name. A tour company changing the route, stops, duration or inclusions of a product is a product change, not a renamed landmark, and not a park closure.
+- This is a cheap first-pass scan. Do NOT try to verify every tour, product, price or itinerary fit, and do not spend web searches on them. A working link only means the page loads, it does not verify the product is still offered, bookable, or matches the paragraph. Leave product verification pending, and use category "needs_verification" for any tour or product doubt. Deeper checks happen later, only for posts the blogger chooses to update. A 403 or other block from a checker is an access challenge, not proof the link is broken.
+- A hotel that is not bookable on one booking site (for example "not taking reservations on Booking") is a distribution issue, not a closure. Do not say the property closed unless Google Maps data or an official source says so.
+- Two sources that disagree (for example an old FAQ vs a dated notice) must be reported as a conflict. Prefer the dated and more specific source and name both.
+- Swimming, access and entry rules belong to a specific site. Do not assume a rule at one lagoon, trail or park applies to another one nearby, and do not tell the blogger a past firsthand experience was wrong.
 PRICES:
+- A price being old does not mean it is wrong. Do not research prices on this first pass, just flag them as "needs_verification". Keep any amount already verified. For every price you mention, say what it is (tour price, entry fee, entry included in the tour), the currency, who it applies to if it matters (adult, resident), and the source. Do not add an entry fee on top of a tour that already includes entry, and do not quote USD conversions that a platform supplied. If two sources disagree about whether entry is included, say so.
 - General price references like "less than $200 a night" or "under $50" are FINE — flag to verify, do not remove
 - NEVER invent specific prices — only flag existing ones to verify
 - Croatia switched to Euro January 2023 — never suggest HRK prices
@@ -371,7 +395,7 @@ IMAGE ALT TEXT:
 - ONLY flag images that are actually missing alt text (filenames provided in context)
 - If context says "All images appear to have alt text" — do NOT suggest alt text optimization at all
 - If images ARE missing alt text, add a missing_alt_text fix in the SECTION where that image appears in the post
-- Suggest descriptive alt text based on the surrounding post content (what the image likely shows)
+- You cannot see the images. Only write suggestedText alt text when the caption, the filename, or the sentence directly next to the image clearly names what it shows. Otherwise leave suggestedText empty, and say in editorNote "Needs visual inspection: write the alt text from the photo itself." Never guess a subject (for example animals or landmarks) from the section topic alone. A JPG and WebP of the same filename are ONE image, report it once.
 - Place these fixes in section order alongside other fixes for that section — not all bunched together
 NEW IMAGES:
 - Separately from alt text, always suggest at least one specific NEW image to add (not a fix to an existing one) via seoQuickWins with type "image" — describe what the image should show and roughly where it goes. Always phrase this as adding a new image, never replacing an existing one. This is one of the highest-impact updates a post can get.
@@ -501,6 +525,7 @@ Return ONLY this JSON:
         {
           "type": "broken_link|outdated_price|closed_venue|possible_rename|outdated_date|outdated_info|add_content|seo_fix|missing_alt_text|typo|vague_content|superfluous_content|confusing_structure|keyword_stuffing|generic_voice|personal_experience",
           "priority": "critical|high|medium",
+          "category": "verified_correction|needs_verification|optional_opportunity|author_preference",
           "lowConfidence": true or false — true ONLY for broken_link fixes on known bot-blocking domains (tripadvisor.com, yelp.com, facebook.com, instagram.com, linkedin.com, pinterest.com), otherwise false,
           "currentText": "exact short quote",
           "action": "specific instruction — for broken links, state directly what to do if it's broken, no preamble about checking first",
@@ -546,6 +571,12 @@ Return ONLY this JSON:
     } catch(e) {
       return res.status(200).json({ error: 'Could not parse Claude response', raw: rawText.slice(0,300) });
     }
+    // Drop non-actionable noise: "no typo here, skip", "leave as is", warnings with no corrective action.
+    const NOISE_RE = /(\bno (typo|stuffing|issue|problem|error)s? (here|found)|^\s*(skip|ignore)\b|\bignore this|\bleave (it |this )?as is|\bnothing to (fix|change)|\balready covered|\bno change (is )?needed)/i;
+    (report.sections || []).forEach(s => {
+      s.fixes = (s.fixes || []).filter(f => !NOISE_RE.test(f.action || ''));
+    });
+    report.sections = (report.sections || []).filter(s => (s.fixes || []).length > 0);
     const venueNames = report.venueNames || [];
     const location = report.location || '';
     delete report.venueNames;
