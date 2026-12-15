@@ -625,17 +625,73 @@ Return ONLY this JSON:
         }
       } catch (e) { /* keep flags */ }
     }
+    // A Places "closed" result only means the listing Google matched is closed. It may be an old
+    // address of a venue that moved (Koorie Heritage Trust), or the post may only mention the venue
+    // historically (Trinket, now Death & Co). Before recommending removal, check the sentences in
+    // the post that name the venue. If the match isn't clearly the same, flag for review instead.
+    const closedCandidates = venueResults.filter(v => v.status === 'permanently_closed' || v.status === 'temporarily_closed');
+    if (closedCandidates.length) {
+      const sentences = content.replace(/\n+/g, ' \n ').split(/(?<=[.!?])\s+|\n/);
+      const mentionsFor = (name) => {
+        const key = normalizeVenueName(name);
+        return sentences.filter(s => key && normalizeVenueName(s).includes(key)).slice(0, 4).map(s => s.trim().slice(0, 400));
+      };
+      let verdicts = null;
+      try {
+        const vr = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({
+            model: 'claude-haiku-5-5',
+            max_tokens: 800,
+            messages: [{ role: 'user', content:
+              'A Google Maps lookup says each listing below is closed. For each one, using ONLY the quoted sentences from the blog post, answer two things.\n' +
+              '"mention": "current" if the post recommends or presents the venue as somewhere to go now, "historical" if it only mentions it in the past tense or as what used to be there (and may recommend something else now), "unclear" if you cannot tell.\n' +
+              '"location": "same" only if the post clearly refers to the venue at the Google address, "different" if the post names a different location or area (for example a different building, precinct or street) than the Google address, "unclear" if you cannot tell.\n' +
+              'Reply with ONLY a JSON array of {"mention":...,"location":...} in the same order.\n\n' +
+              closedCandidates.map((v, i) => `${i + 1}. Venue named in post: "${v.venue}"\nGoogle matched address: ${v.address || 'unknown'}\nPost sentences:\n${mentionsFor(v.venue).map(s => '- ' + s).join('\n') || '- (none found)'}`).join('\n\n') }],
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (vr.ok) {
+          const txt = (await vr.json()).content?.find(c => c.type === 'text')?.text || '';
+          verdicts = JSON.parse(txt.slice(txt.indexOf('['), txt.lastIndexOf(']') + 1));
+        }
+      } catch (e) { verdicts = null; }
+      closedCandidates.forEach((v, i) => {
+        const d = verdicts?.[i];
+        if (d && d.mention === 'historical' && d.location !== 'different') {
+          // The post already treats it as past. Nothing to remove; keep the evidence, drop the flag.
+          v.status = 'historical_mention'; v.flag = false;
+        } else if (!d || d.mention !== 'current' || d.location !== 'same') {
+          // Could not confirm this is the same venue the post recommends. Review, don't remove.
+          v.reviewNote = `Google lists "${v.displayName || v.venue}"${v.address ? ' at ' + v.address : ''} as ${v.status === 'permanently_closed' ? 'permanently' : 'temporarily'} closed, but it may not be the venue your post means (a different location, or a historical mention). Check before changing anything.`;
+          v.closedStatusFromGoogle = v.status;
+          v.status = 'needs_review'; v.flag = true; v.inlineOnly = true;
+        }
+      });
+    }
     const closedVenueNames = venueResults
       .filter(v => v.status === 'permanently_closed' || v.status === 'temporarily_closed')
       .map(v => v.venue);
     stripClosedVenueMentions(report, closedVenueNames);
     venueResults.filter(v => v.flag).forEach(v => {
       const isRename = v.status === 'possible_rename';
+      const isReview = v.status === 'needs_review';
       const sectionIdx = (report.sections || []).findIndex(s =>
         s.fixes?.some(f => f.currentText?.toLowerCase().includes(v.venue.toLowerCase())) ||
         s.sectionName?.toLowerCase().includes(v.venue.toLowerCase())
       );
-      const venueFix = isRename ? {
+      const venueFix = isReview ? {
+        type: 'outdated_info',
+        priority: 'medium',
+        category: 'needs_verification',
+        lowConfidence: true,
+        currentText: v.venue,
+        action: `🔵 Needs a quick check before any change: ${v.reviewNote}`,
+        suggestedText: '',
+        editorNote: `Google Maps data: ${v.displayName || v.venue}${v.address ? ', ' + v.address : ''}, status ${v.businessStatus || v.closedStatusFromGoogle}. Do not remove this venue unless you confirm it is the same place your post recommends.`
+      } : isRename ? {
         type: 'possible_rename',
         priority: 'medium',
         lowConfidence: true,
