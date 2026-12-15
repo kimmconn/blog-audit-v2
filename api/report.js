@@ -244,7 +244,8 @@ function extractImagesWithoutAlt(html) {
     let src = (img.match(/data-(?:lazy-)?src="([^"]+)"/i) || img.match(/src="([^"]+)"/i) || [])[1] || '';
     if (!src || src.startsWith('data:')) return; // lazy-load placeholder, not a real image
     const filename = src.split('/').pop().split('?')[0];
-    const key = filename.toLowerCase().replace(/\.(jpe?g|png|webp|avif|gif)$/i, '').replace(/-\d+x\d+$/, '');
+    // WordPress/Mediavine often serve "photo.jpg.webp" next to "photo.jpg", so strip extensions repeatedly.
+    const key = filename.toLowerCase().replace(/(\.(jpe?g|png|webp|avif|gif))+$/i, '').replace(/-\d+x\d+$/, '');
     if (seen.has(key)) return;
     seen.add(key);
     missing.push(filename);
@@ -576,6 +577,16 @@ Return ONLY this JSON:
     (report.sections || []).forEach(s => {
       s.fixes = (s.fixes || []).filter(f => !NOISE_RE.test(f.action || ''));
     });
+    // Keyword stuffing must show an actually repeated word. Enthusiastic writing is not stuffing.
+    const STOP = new Set(['about','their','there','which','these','those','where','would','could','should','while','being','other','after','before']);
+    const hasRepeat = (t) => {
+      const counts = {};
+      (String(t || '').toLowerCase().match(/[a-zà-ÿ]{5,}/g) || []).forEach(w => { if (!STOP.has(w)) counts[w] = (counts[w] || 0) + 1; });
+      return Object.values(counts).some(n => n >= 3);
+    };
+    (report.sections || []).forEach(s => {
+      s.fixes = (s.fixes || []).filter(f => f.type !== 'keyword_stuffing' || hasRepeat(f.currentText));
+    });
     report.sections = (report.sections || []).filter(s => (s.fixes || []).length > 0);
     const venueNames = report.venueNames || [];
     const location = report.location || '';
@@ -647,7 +658,7 @@ Return ONLY this JSON:
             messages: [{ role: 'user', content:
               'A Google Maps lookup says each listing below is closed. For each one, using ONLY the quoted sentences from the blog post, answer two things.\n' +
               '"mention": "current" if the post recommends or presents the venue as somewhere to go now, "historical" if it only mentions it in the past tense or as what used to be there (and may recommend something else now), "unclear" if you cannot tell.\n' +
-              '"location": "same" only if the post clearly refers to the venue at the Google address, "different" if the post names a different location or area (for example a different building, precinct or street) than the Google address, "unclear" if you cannot tell.\n' +
+              '"location": "different" ONLY if the post names a location, building, precinct or street that conflicts with the Google address (for example the post says Federation Square but Google says Little Lonsdale St). "same" if the post\'s description fits the Google address or simply does not conflict with it (a post that only says the town is fine). "unclear" if you truly cannot tell.\n' +
               'Reply with ONLY a JSON array of {"mention":...,"location":...} in the same order.\n\n' +
               closedCandidates.map((v, i) => `${i + 1}. Venue named in post: "${v.venue}"\nGoogle matched address: ${v.address || 'unknown'}\nPost sentences:\n${mentionsFor(v.venue).map(s => '- ' + s).join('\n') || '- (none found)'}`).join('\n\n') }],
           }),
@@ -663,7 +674,7 @@ Return ONLY this JSON:
         if (d && d.mention === 'historical' && d.location !== 'different') {
           // The post already treats it as past. Nothing to remove; keep the evidence, drop the flag.
           v.status = 'historical_mention'; v.flag = false;
-        } else if (!d || d.mention !== 'current' || d.location !== 'same') {
+        } else if (!d || d.mention !== 'current' || d.location === 'different' || (d.location !== 'same' && venueNameSimilarity(v.venue, v.displayName || '') < 0.6)) {
           // Could not confirm this is the same venue the post recommends. Review, don't remove.
           v.reviewNote = `Google lists "${v.displayName || v.venue}"${v.address ? ' at ' + v.address : ''} as ${v.status === 'permanently_closed' ? 'permanently' : 'temporarily'} closed, but it may not be the venue your post means (a different location, or a historical mention). Check before changing anything.`;
           v.closedStatusFromGoogle = v.status;
@@ -696,7 +707,7 @@ Return ONLY this JSON:
         priority: 'medium',
         lowConfidence: true,
         currentText: v.venue,
-        action: `🔀 Google now shows this address under the name "${v.displayName}" - this may be a rename rather than a closure. Verify before editing.`,
+        action: `🔵 Google's closest match is "${v.displayName}", which may be a different place from the one your post means (or a rename). Only change something if you recognise it as the same venue.`,
         suggestedText: '',
         editorNote: `Google Places couldn't confidently match "${v.venue}"${v.address ? ' at ' + v.address : ''} to itself - it returned "${v.displayName}" instead. Check the venue's own site or socials to confirm whether it's renamed, then update the name in the post rather than removing it if it's still open.`
       } : {
