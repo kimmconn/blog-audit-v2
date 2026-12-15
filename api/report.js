@@ -153,7 +153,7 @@ async function checkVenueStatus(venueName, location) {
       businessStatus: status || '',
       lat: place.location?.latitude, lng: place.location?.longitude,
       fetchedAt: new Date().toISOString(),
-      status: isClosed ? (status === 'CLOSED_PERMANENTLY' ? 'permanently_closed' : 'temporarily_closed') : (possibleRename ? 'possible_rename' : 'open'),
+      status: isClosed ? (status === 'CLOSED_PERMANENTLY' ? 'permanently_closed' : 'temporarily_closed') : (possibleRename ? 'possible_rename' : (status === 'OPERATIONAL' ? 'open' : 'unverified')),
       flag: isClosed || possibleRename,
       lowConfidence: possibleRename || undefined,
       // Renames are unconfirmed and often false positives (translated names, a different business at
@@ -170,7 +170,7 @@ async function checkVenueStatus(venueName, location) {
 // hotel/restaurant) - this avoids paying for a fresh Places call every time any post
 // mentions a venue that was already checked recently for someone else.
 async function getVenueStatusCached(venueName, location, kv) {
-  const cacheKey = `venue_status_v1:${normalizeVenueName(location)}:${normalizeVenueName(venueName)}`;
+  const cacheKey = `venue_status_v2:${normalizeVenueName(location)}:${normalizeVenueName(venueName)}`;
   if (kv) {
     try {
       const cached = await kv.get(cacheKey);
@@ -370,7 +370,7 @@ ENTITIES, LINKS AND PRODUCTS:
 - Two sources that disagree (for example an old FAQ vs a dated notice) must be reported as a conflict. Prefer the dated and more specific source and name both.
 - Swimming, access and entry rules belong to a specific site. Do not assume a rule at one lagoon, trail or park applies to another one nearby, and do not tell the blogger a past firsthand experience was wrong.
 PRICES:
-- A price being old does not mean it is wrong. Do not research prices on this first pass, just flag them as "needs_verification". Keep any amount already verified. For every price you mention, say what it is (tour price, entry fee, entry included in the tour), the currency, who it applies to if it matters (adult, resident), and the source. Do not add an entry fee on top of a tour that already includes entry, and do not quote USD conversions that a platform supplied. If two sources disagree about whether entry is included, say so.
+- For a price that only needs a recheck, keep the action to a short "Check price." plus what it covers (tour price, entry fee, who it applies to). Do not write "outdated" unless you have a source showing a different amount. A price being old does not mean it is wrong. Do not research prices on this first pass, just flag them as "needs_verification". Keep any amount already verified. For every price you mention, say what it is (tour price, entry fee, entry included in the tour), the currency, who it applies to if it matters (adult, resident), and the source. Do not add an entry fee on top of a tour that already includes entry, and do not quote USD conversions that a platform supplied. If two sources disagree about whether entry is included, say so.
 - General price references like "less than $200 a night" or "under $50" are FINE — flag to verify, do not remove
 - NEVER invent specific prices — only flag existing ones to verify
 - Croatia switched to Euro January 2023 — never suggest HRK prices
@@ -612,6 +612,11 @@ Return ONLY this JSON:
       : [];
     // Google returns names in the reader's language, so any language can produce a "rename" that is
     // really just a translation. One cheap Haiku call settles those; on any failure we keep the flag.
+    const sentences = content.replace(/\n+/g, ' \n ').split(/(?<=[.!?])\s+|\n/);
+    const mentionsFor = (name) => {
+      const key = normalizeVenueName(name);
+      return sentences.filter(s => key && normalizeVenueName(s).includes(key)).slice(0, 4).map(s => s.trim().slice(0, 400));
+    };
     const renameCandidates = venueResults.filter(v => v.status === 'possible_rename');
     if (renameCandidates.length) {
       try {
@@ -622,8 +627,8 @@ Return ONLY this JSON:
             model: 'claude-haiku-5-5',
             max_tokens: 600,
             messages: [{ role: 'user', content:
-              'For each pair, decide if both names refer to the SAME venue/place, differing only by language (translation, transliteration, accents, added descriptors like "Wine Ice Cream", or generic words). Reply with ONLY a JSON array of booleans, same order, true = same place.\n' +
-              renameCandidates.map((v, i) => `${i + 1}. "${v.venue}" vs "${v.displayName}"`).join('\n') }],
+              'For each item answer one word. "same" if both names refer to the SAME venue/place, differing only by language (translation, transliteration, accents, added descriptors, generic words). "handled" if the post sentences already acknowledge a name change (for example "(now X)", "formerly X", "renamed"), OR the post names the Google name separately as its own distinct place (so the two are different places the post already lists, not a rename). "no" otherwise. Reply with ONLY a JSON array of those strings, same order.\n' +
+              renameCandidates.map((v, i) => `${i + 1}. Post name: "${v.venue}" | Google name: "${v.displayName}"\nPost sentences:\n${mentionsFor(v.venue).map(s => '- ' + s).join('\n') || '- (none found)'}`).join('\n\n') }],
           }),
           signal: AbortSignal.timeout(8000),
         });
@@ -631,7 +636,12 @@ Return ONLY this JSON:
           const txt = (await tr.json()).content?.find(c => c.type === 'text')?.text || '';
           const arr = JSON.parse(txt.slice(txt.indexOf('['), txt.lastIndexOf(']') + 1));
           renameCandidates.forEach((v, i) => {
-            if (arr[i] === true) { v.status = 'open'; v.flag = false; v.lowConfidence = undefined; v.inlineOnly = undefined; }
+            // Suppressing a rename flag must never certify the venue as open. Only a same-place answer
+            // WITH a positive OPERATIONAL status from Places counts as verified open.
+            if (arr[i] === 'same' || arr[i] === 'handled') {
+              v.status = arr[i] === 'handled' ? 'handled_name' : (v.businessStatus === 'OPERATIONAL' ? 'open' : 'unverified');
+              v.flag = false; v.lowConfidence = undefined; v.inlineOnly = undefined;
+            }
           });
         }
       } catch (e) { /* keep flags */ }
@@ -642,11 +652,6 @@ Return ONLY this JSON:
     // the post that name the venue. If the match isn't clearly the same, flag for review instead.
     const closedCandidates = venueResults.filter(v => v.status === 'permanently_closed' || v.status === 'temporarily_closed');
     if (closedCandidates.length) {
-      const sentences = content.replace(/\n+/g, ' \n ').split(/(?<=[.!?])\s+|\n/);
-      const mentionsFor = (name) => {
-        const key = normalizeVenueName(name);
-        return sentences.filter(s => key && normalizeVenueName(s).includes(key)).slice(0, 4).map(s => s.trim().slice(0, 400));
-      };
       let verdicts = null;
       try {
         const vr = await fetch('https://api.anthropic.com/v1/messages', {
